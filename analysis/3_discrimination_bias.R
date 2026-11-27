@@ -32,11 +32,11 @@ dfmist <- read.csv("../data/data_mist.csv") |>
     Topic = fct_relevel(Topic, "General items", "Covid items"),
     Belief = ifelse(Realness > 0.5, 0, 1) # 1 = judged fake
   ) |>
-  full_join(select(df, Participant, Sample, Intervention_Duration, Intervention_Valid), by = "Participant") |>
+  full_join(select(df, Participant, Sample, Experiment_Duration, Intervention_Duration, Intervention_Valid), by = "Participant") |>
   filter(Sample == "USA")
 
 dfmocri <- read.csv("../data/data_mocri.csv") |>
-  full_join(select(df, Participant, Sample, Intervention, Intervention_Duration, Intervention_Valid), by = "Participant") |>
+  full_join(select(df, Participant, Sample, Intervention, Experiment_Duration, Intervention_Duration, Intervention_Valid), by = "Participant") |>
   mutate(
     Condition = fct_relevel(Condition, "Pre-test", "Post-test"),
     Intervention = ifelse(Intervention == "Tetris", "Tetris", "Bad News"),
@@ -47,10 +47,17 @@ dfmocri <- read.csv("../data/data_mocri.csv") |>
 # Two exclusion thresholds for the intervention (game) duration:
 #   - 10 min: what 1_cleaning.qmd currently uses (Intervention_Valid = duration > 10)
 #   - 12 min: the threshold used in earlier versions of the cleaning script
-dfmist$Valid_10 <- dfmist$Intervention_Valid == TRUE
-dfmist$Valid_12 <- dfmist$Intervention_Duration >= 12
-dfmocri$Valid_10 <- dfmocri$Intervention_Valid == TRUE
-dfmocri$Valid_12 <- dfmocri$Intervention_Duration >= 12
+#   - none: sensitivity check with no game-duration exclusion. Participants who rushed the
+#     non-game tasks (total minus game duration < 10 min) are still excluded, as in all analyses.
+#     (data_participants.csv still contains the few who both rushed and played < 10 min.)
+for (d in c("dfmist", "dfmocri")) {
+  x <- get(d)
+  x$Valid_10 <- x$Intervention_Valid == TRUE
+  x$Valid_12 <- x$Intervention_Duration >= 12
+  x$Valid_none <- (x$Experiment_Duration - x$Intervention_Duration) >= 10
+  assign(d, x)
+}
+sample_labels <- c("10" = "10 min", "12" = "12 min", "none" = "No game-time exclusion")
 
 # Contrast helpers ---------------------------------------------------------------------------
 # Signs: Nature +1 = fake/manipulative item; Time +1 = post-test; Condition +1 = Bad News.
@@ -113,12 +120,12 @@ run_contrasts <- function(model, measure_has_topic = TRUE) {
 
 # Fit models and compute contrasts for each threshold ------------------------------------------
 results <- list()
-for (thr in c("10", "12")) {
+for (thr in c("10", "12", "none")) {
   valid <- paste0("Valid_", thr)
   dmist <- dfmist[dfmist[[valid]] %in% TRUE, ]
   dmocri <- dfmocri[dfmocri[[valid]] %in% TRUE, ]
 
-  cat("\n== Threshold", thr, "min ==\n")
+  cat("\n== Sample:", sample_labels[[thr]], "==\n")
   print(dmist |> distinct(Participant, Intervention) |> count(Intervention))
 
   # Same specifications as m1 and m3 in 2_analysis.qmd
@@ -137,7 +144,7 @@ for (thr in c("10", "12")) {
   n <- dmist |> distinct(Participant, Intervention) |> count(Intervention)
   results[[thr]] <- rbind(run_contrasts(m_mist, TRUE), run_contrasts(m_mocri, FALSE)) |>
     mutate(
-      Threshold = paste0(thr, " min"),
+      Threshold = sample_labels[[thr]],
       N_BadNews = n$n[n$Intervention == "Bad News"],
       N_Tetris = n$n[n$Intervention == "Tetris"],
       .before = 1
@@ -185,15 +192,16 @@ p <- rez |>
       "Discrimination change" = "A. Discrimination change\n(Nature × Time × Condition)",
       "Bias change" = "B. Bias change\n(Time × Condition)"
     ),
-    Threshold = paste0("Excluded if played < ", Threshold),
+    Threshold = fct_relevel(ifelse(Threshold == sample_labels[["none"]], Threshold, paste0("Excluded if played < ", Threshold)),
+      "Excluded if played < 10 min", "Excluded if played < 12 min"),
     stars = case_when(p_Holm < .001 ~ "***", p_Holm < .01 ~ "**", p_Holm < .05 ~ "*", .default = "")
   ) |>
   ggplot(aes(x = Log_Odds, y = Measure, color = Threshold)) +
   geom_vline(xintercept = 0, color = "grey60") +
-  geom_pointrange(aes(xmin = CI_low, xmax = CI_high), position = position_dodge(width = 0.5)) +
-  geom_text(aes(x = CI_high, label = stars), position = position_dodge(width = 0.5), hjust = -0.3, show.legend = FALSE) +
+  geom_pointrange(aes(xmin = CI_low, xmax = CI_high), position = position_dodge(width = 0.6)) +
+  geom_text(aes(x = CI_high, label = stars), position = position_dodge(width = 0.6), hjust = -0.3, show.legend = FALSE) +
   facet_wrap(~Estimand, scales = "free_x") +
-  scale_color_manual(values = c("#3F51B5", "#FF9800")) +
+  scale_color_manual(values = c("#3F51B5", "#E8710A", "#757575")) +
   labs(
     x = "Bad News minus Tetris (log-odds, 95% CI)", y = NULL, color = NULL,
     caption = "Positive = larger pre→post increase for Bad News than Tetris. Stars: Holm-corrected p."
